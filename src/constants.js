@@ -126,6 +126,9 @@ export function normSpan(span) {
 export const REC_OVERLAP_S = 300;
 // And every this often the whole window is fetched again regardless.
 export const REC_FULL_S = 1800;
+export const EV_PAGE = 2000;
+export const LIST_PAGE = 20;
+export const TL_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
 // The previous list plus a fresh fetch of [from, before]: segments from before
 // `from` are kept, the fresh fetch is the truth from `from` on, and anything
 // that ended before the window start is dropped. Deduplicated by id.
@@ -137,6 +140,9 @@ export function mergeRecWindow(prev, fresh, after, from) {
   for (const r of fresh || []) out.set(r.id ?? `t${r.start_time}`, r);
   return [...out.values()];
 }
+export const startsIn = (list, from, to) => list.filter(x => x.start_time > from && x.start_time < to);
+export const touches = (list, from, to) => list.filter(x => (x.end_time ?? x.start_time) > from && x.start_time < to);
+export const setHtml = (el, html) => { if (el._html !== html) el.innerHTML = el._html = html; };
 export function mkCamState() { return { clientId:'frigate', cam:'', events:[], recordings:[], reviews:[], kept:[], discovered:false }; }
 export function camDisplayName(c) { return c.name || (c.entity||'').replace(/^camera\./,'').replace(/_/g,' '); }
 

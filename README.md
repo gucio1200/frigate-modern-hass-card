@@ -14,7 +14,7 @@ A modern, feature-rich Lovelace card for [Frigate NVR](https://frigate.video) in
 
 - **Live stream**: native player controls (play, mute, volume, fullscreen), with optional low-latency go2rtc streaming
 - **Multi-camera grid**: any number of cameras, with a configurable column count; tap a camera to open it, or go fullscreen for a wall view
-- **Timeline**: visual recording + event timeline, click to seek, drag to pan
+- **Timeline**: visual recording + event timeline with every event in the window, busy stretches as counted blocks that zoom in on a tap, click to seek, drag to pan
 - **Event tabs**: Clips · Snapshots · Recordings · Reviews · Kept (favourites)
 - **Recording viewer**: custom playback controls with correct clip duration, seek bar, download-from-position
 - **Reviews**: alert/detection severity, mark-reviewed, hide-reviewed filter

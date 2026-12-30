@@ -123,10 +123,12 @@ export const STYLES = `
   .card.large-controls .tool svg{width:22px;height:22px;}
   .card.large-controls .tool-txt{font-size:16px;gap:8px;padding:0 16px;}
   .card.large-controls .stream-ctrl-bar,.card.large-controls .tl-tools{gap:8px;}
+  .card.mobile.large-controls .tl-tools{gap:6px;} .card.mobile.large-controls .tl-tools .tool{padding:0 10px;}
   /* Timeline: a taller track with fatter event marks, readable labels and legend. */
   .card.large-controls .tl-track{height:48px;border-radius:8px;}
   .card.large-controls .t-ev{width:7px;height:32px;border-radius:4px;} .card.large-controls .t-ev:hover{width:9px;}
-  .card.large-controls .t-grp{min-width:26px;height:32px;padding:0 5px;font-size:15px;border-radius:6px;}
+  .card.large-controls .t-grp{--t-bar:5px;min-width:26px;height:32px;padding:0 5px;font-size:15px;border-radius:6px;}
+  .card.large-controls .t-grp.cell{min-width:0;padding:0;}
   .card.large-controls .tl-now{width:3px;}
   .card.large-controls .tl-labels{margin-top:6px;} .card.large-controls .tl-labels span{font-size:14px;}
   .card.large-controls .legend{gap:16px;margin-top:10px;}
@@ -266,6 +268,7 @@ export const STYLES = `
      A tap zooms in on them. */
   .t-grp{position:absolute;top:50%;transform:translate(-50%,-50%);min-width:16px;height:18px;padding:0 3px;box-sizing:border-box;border-radius:4px;z-index:2;cursor:pointer;
     display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff;text-shadow:0 1px 1px rgba(0,0,0,.6);box-shadow:0 0 0 1px rgba(0,0,0,.35);}
+  .t-grp.cell{min-width:0;padding:0;}
   .t-grp:hover{filter:brightness(1.15);}
   .t-ev{position:absolute;top:50%;transform:translateY(-50%);width:4px;height:18px;border-radius:3px;z-index:1;cursor:pointer;} .t-ev:hover{width:6px;}
   .tl-now{position:absolute;top:0;bottom:0;width:2px;background:#ef4444;pointer-events:none;}

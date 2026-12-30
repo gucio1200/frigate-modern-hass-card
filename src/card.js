@@ -1,7 +1,8 @@
 // card.js — main FrigateModernHassCard custom element
 import { VERSION, CARD_TAG, DAY, DEFAULT_ROTATE_S, ICONS, cap, parseWs,
          labelColor, camSolid, isHex, REC_NEUTRAL, REC_GROUP, MIN_TILE_PX, PHONE_PX, PHONE_MIN_TILE_PX, normSpan, findLayout, mkCamState, camDisplayName,
-         REC_OVERLAP_S, REC_FULL_S, mergeRecWindow } from './constants.js';
+         REC_OVERLAP_S, REC_FULL_S, mergeRecWindow, EV_PAGE, LIST_PAGE, TL_STEPS,
+         startsIn, touches, setHtml } from './constants.js';
 import { STYLES } from './styles.js';
 
 export class FrigateModernHassCard extends HTMLElement {
@@ -907,6 +908,7 @@ export class FrigateModernHassCard extends HTMLElement {
       btn.innerHTML = this._eventsCollapsed ? ICONS.panelOff : ICONS.panelOn;
       btn.title = this._eventsCollapsed ? 'Show events panel' : 'Hide events panel';
     }
+    if (this._listStale) this._renderList();
   }
   _toggleEvents() {
     this._eventsCollapsed = !this._eventsCollapsed;
@@ -1096,8 +1098,8 @@ export class FrigateModernHassCard extends HTMLElement {
     this._winEnd = this._liveEnd = now;
   }
   _refreshLive() {
-    if (document.hidden || this._hass?.connected === false) return;
-    if (this._loading || this._bgLoads) { this._scheduleReload(); return; }
+    if (document.hidden) return;
+    if (this._hass?.connected === false || this._loading || this._bgLoads) { this._scheduleReload(); return; }
     this._advance();
     if (this._isNowWindow()) this._loadWindow(true);
   }
@@ -1111,11 +1113,10 @@ export class FrigateModernHassCard extends HTMLElement {
     const { clientId, cam } = this._cc(); if (!clientId||!cam) { this._loading=false; return; }
     const after=this._winStart, before=this._winEnd;
     try {
-      const ev = await this._ws({ type:'frigate/events/get', instance_id:clientId, cameras:[cam], after, before, limit:20 });
-      this._events = Array.isArray(ev)?ev:[];
+      this._events = await this._eventsIn(this._cc(), after, before);
     } catch(e) { console.error('[Frigate] events',e); }
     try {
-      this._recordings = await this._fetchRecs(this._camCache[this._activeCam?.entity] || this._cc(), after, before);
+      this._recordings = await this._recsIn(this._camCache[this._activeCam?.entity] || this._cc(), after, before);
     } catch(_) { this._recordings=[]; }
     const ent=this._activeCam?.entity;
     if (ent&&this._camCache[ent]) { this._camCache[ent].events=this._events; this._camCache[ent].recordings=this._recordings; }
@@ -1141,20 +1142,21 @@ export class FrigateModernHassCard extends HTMLElement {
     // here, so the grid's recordings list and recording band knew a camera's
     // recordings only if it had been the active one earlier, and then for the
     // window of that moment: after a reload only one camera was listed.
-    const all = this._config.cameras.filter(c => this._camCache[c.entity]?.discovered);
+    const short = before - after <= DAY + 60;
+    const all = this._config.cameras.filter(c => this._camCache[c.entity]?.discovered && (short || c.entity === this._activeCam?.entity));
     const recs = new Map();
     await Promise.all([
       ...others.map(async c => {
         const cc = this._camCache[c.entity];
         try {
-          const ev = await this._ws({type:'frigate/events/get',instance_id:cc.clientId,cameras:[cc.cam],after,before,limit:20});
-          cc.events = Array.isArray(ev) ? ev : [];
+          const ev = await this._eventsIn(cc, after, before);
+          if (after === this._winStart && before === this._winEnd) cc.events = ev;
         } catch(_) {}
       }),
       ...all.map(async c => {
         const cc = this._camCache[c.entity];
         try {
-          recs.set(c.entity, await this._fetchRecs(cc, after, before));
+          recs.set(c.entity, await this._recsIn(cc, after, before));
         } catch(_) {}
       }),
     ]);
@@ -1163,6 +1165,55 @@ export class FrigateModernHassCard extends HTMLElement {
     if (after !== this._winStart || before !== this._winEnd) return;
     for (const [ent, r] of recs) this._camCache[ent].recordings = r;
     if (this._eventsMode==='all') { this._renderList(); this._renderTimeline(); }
+  }
+
+  async _everyEvent(cc, after, before) {
+    const all = new Map();
+    for (;;) {
+      const page = await this._ws({ type:'frigate/events/get', instance_id:cc.clientId, cameras:[cc.cam], after, before, limit:EV_PAGE });
+      const known = all.size, got = Array.isArray(page) ? page : [];
+      for (const ev of got) all.set(ev.id, ev);
+      if (got.length < EV_PAGE || all.size === known) return [...all.values()];
+      before = Math.floor(got.reduce((t, ev) => Math.min(t, ev.start_time), before)) + 1;
+    }
+  }
+  _baseWindow(after, before) {
+    const base = this._zoomStack?.[0];
+    return base && base[0] <= after ? [base[0], Math.max(base[1], before)] : [after, before];
+  }
+  async _eventsIn(cc, after, before) {
+    return startsIn(await this._fetchEvents(cc, ...this._baseWindow(after, before)), after, before);
+  }
+  async _recsIn(cc, after, before) {
+    const base = this._baseWindow(after, before), long = base[1] - base[0] > DAY + 60;
+    return touches(await this._fetchRecs(cc, ...(long && cc !== this._cc() ? [after, before] : base)), after, before);
+  }
+  _showCached() {
+    for (const cc of Object.values(this._camCache)) {
+      if (cc.evWin?.list) cc.events = startsIn(cc.evWin.list, this._winStart, this._winEnd);
+      if (cc.recWin) cc.recordings = touches(cc.recWin.list, this._winStart, this._winEnd);
+    }
+    this._events = this._cc().events; this._recordings = this._cc().recordings;
+  }
+  async _fetchEvents(cc, after, before) {
+    const prev = cc.evWin, now = Date.now();
+    const same = prev && prev.cam === cc.cam && prev.clientId === cc.clientId;
+    if (same && prev.after === after && prev.before === before && (!prev.list || now - prev.at < 5000)) return prev.req;
+    const part = same && prev.list && now - prev.fullAt < REC_FULL_S * 1000
+      && prev.after <= after && prev.before <= before && after < prev.before;
+    const seen = prev?.before - REC_OVERLAP_S;
+    const open = part ? prev.list.filter(e => (e.end_time || Infinity) > seen).map(e => e.start_time - 1) : [];
+    const from = part ? Math.max(after, Math.floor(Math.min(seen, ...open))) : after;
+    const win = { cam: cc.cam, clientId: cc.clientId, after, before, at: now, fullAt: part ? prev.fullAt : now };
+    cc.evWin = win;
+    win.req = this._everyEvent(cc, from, before)
+      .then(got => {
+        if (!part && !got.length) win.fullAt = 0;
+        return win.list = startsIn(part ? mergeRecWindow(prev.list, got, after, from) : got, after, Infinity)
+          .sort((a, b) => b.start_time - a.start_time);
+      })
+      .catch(err => { if (cc.evWin === win) cc.evWin = prev?.list ? prev : null; throw err; });
+    return win.req;
   }
 
   // Recordings for one camera and window. A list of a day's segments runs to
@@ -1432,8 +1483,8 @@ export class FrigateModernHassCard extends HTMLElement {
       const ok = this._hass?.states[c.entity]?.state !== 'unavailable';
       return `<button class="cam-tab ${active?'active':''}" data-camidx="${i}"><span class="cam-dot" style="color:${ok?'#4ade80':'#ef4444'}">●</span> ${name}</button>`;
     }).join('');
-    el.innerHTML = `<div class="cam-tabs">${tabs}</div>
-      <button class="cam-rotate ${this._rotateTimer?'on':''}" id="rotate-btn" title="Auto-rotate">${ICONS.rotate}</button>`;
+    setHtml(el, `<div class="cam-tabs">${tabs}</div>
+      <button class="cam-rotate ${this._rotateTimer?'on':''}" id="rotate-btn" title="Auto-rotate">${ICONS.rotate}</button>`);
   }
 
   // ── interactions ──────────────────────────────────────────
@@ -1956,7 +2007,7 @@ export class FrigateModernHassCard extends HTMLElement {
     const req = el.requestFullscreen || el.webkitRequestFullscreen;
     if (req) { const p = req.call(el); if (p?.catch) p.catch(() => {}); }
   }
-  _goNow() { this._zoomStack=[]; this._pickGroup(null); const now=Math.floor(Date.now()/1000); this._winEnd=now; this._winStart=now-this._config.window_hours*3600; this._exhausted=false; this._calMonth=null; this._loadWindow(true); }
+  _goNow() { this._zoomStack=[]; this._dayStart=null; this._pickGroup(null); const now=Math.floor(Date.now()/1000); this._winEnd=now; this._winStart=now-this._config.window_hours*3600; this._exhausted=false; this._calMonth=null; this._loadWindow(true); }
   _download(id,file) { const a=document.createElement('a'); a.href=this._media(id,file,true); a.download=`${this._cc().cam}_${id}_${file}`; document.body.appendChild(a); a.click(); a.remove(); }
 
   // ── favorites (realtime) ──────────────────────────────────
@@ -2001,6 +2052,7 @@ export class FrigateModernHassCard extends HTMLElement {
     const forceOpen = isWide;
     if (b) b.style.display=(forceOpen||this._browseOpen)?'block':'none';
     if (c) c.style.transform=(forceOpen||this._browseOpen)?'rotate(180deg)':'';
+    if (this._listStale) this._renderList();
   }
   _toggleBrowse() { this._browseOpen=!this._browseOpen; this._applyBrowse(); }
   _toast(msg,ms=3500) {
@@ -2016,6 +2068,7 @@ export class FrigateModernHassCard extends HTMLElement {
   _calNav(d) { const m=this._calMonth||new Date(); m.setMonth(m.getMonth()+d); this._calMonth=new Date(m); this._renderCal(); }
   _pickDay(ds) {
     const [y,mo,da]=ds.split('-').map(Number);
+    this._zoomStack=[]; this._pickGroup(null);
     this._winStart=this._dayStart=Math.floor(new Date(y,mo-1,da,0,0,0).getTime()/1000);
     this._winEnd=Math.min(Math.floor(new Date(y,mo-1,da,23,59,59).getTime()/1000),Math.floor(Date.now()/1000));
     this.shadowRoot.querySelector('#cal-panel').style.display='none'; this._loadWindow(true);
@@ -2118,7 +2171,14 @@ export class FrigateModernHassCard extends HTMLElement {
   }
   _wireScroll() {
     const list=this.shadowRoot.querySelector('#list'); if(!list) return;
-    list.addEventListener('scroll',()=>{if(this._loading||this._exhausted)return;if(list.scrollTop+list.clientHeight>=list.scrollHeight-40)this._loadOlder();});
+    const col=this.shadowRoot.querySelector('.col-right');
+    const atEnd=el=>el.scrollTop+el.clientHeight>=el.scrollHeight-40;
+    col?.addEventListener('scroll',()=>{if(atEnd(col))this._showMore();});
+    list.addEventListener('scroll',()=>{if(!atEnd(list)||this._showMore()||this._loading||this._exhausted)return;this._loadOlder();});
+  }
+  _showMore() {
+    if(!this._$('#list')?._rows||this._filtered().length<=this._listShown) return false;
+    this._listShown+=50; this._renderList(); return true;
   }
   async _loadOlder() {
     const before=this._events.length?Math.floor(Math.min(...this._events.map(e=>e.start_time))):this._winStart;
@@ -2126,9 +2186,11 @@ export class FrigateModernHassCard extends HTMLElement {
     try{
       const older=await this._ws({type:'frigate/events/get',instance_id:clientId,cameras:[cam],before,limit:50});
       const arr=Array.isArray(older)?older.filter(o=>!this._events.some(e=>e.id===o.id)):[];
-      if(!arr.length)this._exhausted=true; else{this._events=this._events.concat(arr);this._winStart=Math.min(this._winStart,...arr.map(e=>e.start_time));}
+      if(!arr.length)this._exhausted=true; else{this._events=this._events.concat(arr);this._winStart=Math.floor(Math.min(this._winStart,...arr.map(e=>e.start_time)));}
     }catch(_){}
-    this._loading=false; this._renderList();this._renderTimeline();this._renderRange();
+    this._loading=false;
+    if(!this._exhausted&&this._eventsMode==='all') return this._loadWindow(true);
+    this._renderList();this._renderTimeline();this._renderRange();
   }
 
   // ── render ────────────────────────────────────────────────
@@ -2152,6 +2214,7 @@ export class FrigateModernHassCard extends HTMLElement {
     this._pickGroup(null);
     const prev = (this._zoomStack || []).pop(); if (!prev) return;
     [this._winStart, this._winEnd] = prev; this._exhausted = false;
+    this._advance(); this._showCached();
     this._renderTimeline(); this._renderRange();
     clearTimeout(this._wt); this._wt = setTimeout(() => this._loadWindow(true), 350);
   }
@@ -2184,8 +2247,8 @@ export class FrigateModernHassCard extends HTMLElement {
     const events=this._allDisplayEvents();
     if(!events.length||this._viewMode==='grid'){ row.style.display='none'; return; }
     row.style.display='block';
-    row.innerHTML=`<div class="latest-label"><span class="section-label">Latest event</span></div>
-      <div class="latest-body">${this._eventCardHTML(events[0],false,true)}</div>`;
+    setHtml(row,`<div class="latest-label"><span class="section-label">Latest event</span></div>
+      <div class="latest-body">${this._eventCardHTML(events[0],false,true)}</div>`);
   }
 
   // Locale and clock for every time and date the card shows. Follows the user's
@@ -2255,40 +2318,79 @@ export class FrigateModernHassCard extends HTMLElement {
     // a count, which zooms in when tapped. Measured in pixels, so zooming in
     // separates them again by itself.
     const px = track.clientWidth || 1000;
-    const near = this._config.large_controls ? 26 : this.shadowRoot.querySelector('.card')?.classList.contains('mobile') ? 14 : 9;
     const evs = this._allDisplayEvents().filter(ev => ev.start_time >= s && ev.start_time <= e)
       .sort((a, b) => a.start_time - b.start_time);
-    const groups = [];
-    for (const ev of evs) {
-      const x = (ev.start_time - s) / span * px;
-      const g = groups[groups.length - 1];
-      if (g && x - g.lastX < near) { g.evs.push(ev); g.lastX = x; } else groups.push({ evs: [ev], lastX: x });
-    }
+    const groups = this._groupEvents(evs, s, span, px);
     for (const g of groups) {
       const cis = all ? [...new Set(g.evs.map(camIdx).filter(i => i >= 0))] : [];
       const hl = cis.length ? ` data-cis="${cis.join(',')}"` : '';
       if (g.evs.length === 1) {
         const ev = g.evs[0], ci = cis.length ? cis[0] : -1;
-        const left = (ev.start_time - s) / span * 100;
+        const left = g.box[0] / px * 100;
         const col = ci >= 0 ? this._camColor(ci) : labelColor(ev.label);
         const where = all ? ` · ${cap(ci >= 0 ? camDisplayName(this._config.cameras[ci]) : (ev.camera || '').replace(/_/g, ' '))}` : '';
         html += `<div class="t-ev" data-tick="${ev.id}"${hl} style="left:${left}%;background:${col}" title="${cap(ev.label)} ${this._time(ev.start_time)}${where}"></div>`;
         continue;
       }
       const a = g.evs[0].start_time, b = g.evs[g.evs.length - 1].start_time;
-      const mid = ((a + b) / 2 - s) / span * 100;
+      const mid = (g.box[0] + g.box[1]) / 2 / px * 100;
+      const size = g.cell === null ? '' : `;width:${(g.box[1] - g.box[0]) / px * 100}%`;
       // One colour only when it means one thing: one camera in grid view, one
       // kind of object on a single camera. Otherwise neutral.
-      const labels = new Set(g.evs.map(ev => ev.label));
-      const col = all ? (cis.length === 1 ? this._camColor(cis[0]) : REC_GROUP)
-                      : (labels.size === 1 ? labelColor(g.evs[0].label) : REC_GROUP);
+      const col = this._groupFill(g.evs, all ? camIdx : ev => ev.label, all ? i => (i < 0 ? REC_GROUP : this._camColor(i)) : labelColor);
       const names = all ? ' · ' + cis.map(i => cap(camDisplayName(this._config.cameras[i]))).join(', ') : '';
-      html += `<div class="t-grp" data-grp-s="${a}" data-grp-e="${b}" data-grp-ids="${g.evs.map(ev => ev.id).join(',')}"${hl} style="left:${mid}%;background:${col}" title="${g.evs.length} events ${this._time(a)}–${this._time(b)}${names}">${g.evs.length}</div>`;
+      html += `<div class="t-grp${size ? ' cell' : ''}" data-grp-s="${a}" data-grp-e="${b}" data-grp-ids="${g.evs.map(ev => ev.id).join(',')}"${hl} style="left:${mid}%${size};background:${col}" title="${g.evs.length} events ${this._time(a)}–${this._time(b)}${names}">${g.evs.length}</div>`;
     }
     const nowPct=(Math.min(Math.floor(Date.now()/1000),e)-s)/span*100;
     html+=`<div class="tl-now" style="left:${Math.max(0,Math.min(100,nowPct))}%"></div>`;
     track.innerHTML=html;
     if(labels){let l='';for(let i=0;i<5;i++){const ts=s+span*i/4;l+=`<span>${i===4&&this._isNowWindow()?'now':this._time(ts)}</span>`;}labels.innerHTML=l;}
+  }
+
+  _groupEvents(evs, s, span, px) {
+    const large = this._config.large_controls, slot = large ? 32 : 24, tick = large ? 7 : 4;
+    const near = large ? 26 : this.shadowRoot.querySelector('.card')?.classList.contains('mobile') ? 14 : 9;
+    const at = t => (t - s) / span * px, zone = new Date(s * 1000).getTimezoneOffset() * 60;
+    const step = TL_STEPS.find(v => v / span * px >= slot) || TL_STEPS[TL_STEPS.length - 1];
+    const cellAt = t => Math.floor((t - zone) / step), edge = c => at(c * step + zone);
+    const c0 = cellAt(s), c1 = cellAt(s + span);
+    const lo = edge(c0 + 1) < slot * 0.75 ? c0 + 1 : c0, hi = px - edge(c1) < slot * 0.75 ? c1 - 1 : c1;
+    const cellOf = ev => Math.min(hi, Math.max(lo, cellAt(ev.start_time)));
+    const split = new Set();
+    for (;;) {
+      const known = split.size, out = [];
+      for (const ev of evs) {
+        const x = at(ev.start_time), c = cellOf(ev), cell = split.has(c) ? c : null, g = out[out.length - 1];
+        if (g && g.cell === cell && (cell !== null || x - g.x1 < near)) { g.evs.push(ev); g.x1 = x; }
+        else out.push({ evs: [ev], x0: x, x1: x, cell });
+      }
+      out.forEach((g, i) => {
+        const from = g.cell === null || g.cell === lo ? 0 : edge(g.cell), to = g.cell === null || g.cell === hi ? px : edge(g.cell + 1);
+        if (g.evs.length === 1) {
+          const left = Math.min(g.x0, to - tick - 1);
+          g.box = [left, left + tick];
+        } else if (g.cell !== null) {
+          g.box = [from + 1, to - 1];
+        } else {
+          const digits = String(g.evs.length).length, half = (large ? Math.max(26, 10 + 9 * digits) : Math.max(16, 6 + 6 * digits)) / 2;
+          const mid = Math.max(half, Math.min(px - half, (g.x0 + g.x1) / 2));
+          g.box = [mid - half, mid + half];
+        }
+        const hit = i && out[i - 1].box[1] > g.box[0], long = g.cell === null && g.x1 - g.x0 > slot * 2;
+        for (const q of hit ? [out[i - 1], g] : long ? [g] : []) q.evs.forEach(ev => split.add(cellOf(ev)));
+      });
+      if (split.size === known) return out;
+    }
+  }
+
+  _groupFill(evs, keyOf, colorOf) {
+    const count = new Map();
+    for (const ev of evs) { const k = keyOf(ev); count.set(k, (count.get(k) || 0) + 1); }
+    const parts = [...count].sort((a, b) => (a[0] > b[0] ? 1 : -1));
+    if (parts.length === 1) return colorOf(parts[0][0]);
+    let at = 0;
+    const bar = parts.map(([k, n]) => `${colorOf(k)} ${at}% ${at += n / evs.length * 100}%`);
+    return `linear-gradient(90deg,${bar.join(',')}) bottom/100% var(--t-bar,3px) no-repeat ${REC_GROUP}`;
   }
 
   _favIcon(ev) { return ev.retain_indefinitely?`<button class="ico fav on" data-fav="${ev.id}">${ICONS.star}</button>`:`<button class="ico fav" data-fav="${ev.id}">${ICONS.starO}</button>`; }
@@ -2315,8 +2417,14 @@ export class FrigateModernHassCard extends HTMLElement {
     </div>`;
   }
 
+  _listHidden() {
+    const wide=this.shadowRoot.querySelector('.card')?.classList.contains('wide');
+    return wide?this._eventsCollapsed:!this._browseOpen;
+  }
   _renderList() {
     const list=this._$('#list'); if(!list) return;
+    this._listStale=this._listHidden(); if(this._listStale) return;
+    const had=list._rows; list._rows=null;
     if(this._tab==='recordings') {
       // Don't blow away the recording list (and seek bar) while the user is watching a recording
       const viewerActive = this._$('#viewer')?.style.display !== 'none';
@@ -2330,7 +2438,13 @@ export class FrigateModernHassCard extends HTMLElement {
     }
     const events=this._filtered();
     if(!events.length){list.innerHTML=`<div class="empty">No events in this window</div>`;return;}
-    list.innerHTML=events.map(ev=>this._eventCardHTML(ev,false)).join('')+(this._exhausted?'<div class="end">— end —</div>':'<div class="more">scroll for older…</div>');
+    const all=this._eventsMode==='all', key=[this._tab,all,this._activeCamIdx,this._filterLabel,this._filterZone,this._favOnly].join('|');
+    if(key!==this._listKey){ this._listKey=key; this._listShown=LIST_PAGE*(all?this._config.cameras.length:1); }
+    const shown=events.slice(0,this._listShown);
+    const rows=shown.map(ev=>this._eventCardHTML(ev,false)).join(''), foot=this._exhausted&&shown.length===events.length?'<div class="end">— end —</div>':'<div class="more">scroll for older…</div>';
+    if(had&&rows.startsWith(had)){ list.lastElementChild.remove(); list.insertAdjacentHTML('beforeend',rows.slice(had.length)+foot); }
+    else list.innerHTML=rows+foot;
+    list._rows=rows;
   }
   _renderRecordings(list) {
     // In grid view the list covers every camera, each row naming its camera.
