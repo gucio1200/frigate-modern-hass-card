@@ -140,7 +140,7 @@ function mergeRecWindow(prev, fresh, after, from) {
   for (const r of fresh || []) out.set(r.id ?? `t${r.start_time}`, r);
   return [...out.values()];
 }
-const startsIn = (list, from, to) => list.filter(x => x.start_time > from && x.start_time < to);
+const eventsIn = (list, from, to) => list.filter(x => x.start_time > from && x.start_time < to).sort((a, b) => b.start_time - a.start_time);
 const touches = (list, from, to) => list.filter(x => (x.end_time ?? x.start_time) > from && x.start_time < to);
 const setHtml = (el, html) => { if (el._html !== html) el.innerHTML = el._html = html; };
 function mkCamState() { return { clientId:'frigate', cam:'', events:[], recordings:[], reviews:[], kept:[], discovered:false }; }
@@ -2622,80 +2622,45 @@ class FrigateModernHassCard extends HTMLElement {
       before = Math.floor(got.reduce((t, ev) => Math.min(t, ev.start_time), before)) + 1;
     }
   }
-  _baseWindow(after, before) {
-    const base = this._zoomStack?.[0];
-    return base && base[0] <= after ? [base[0], Math.max(base[1], before)] : [after, before];
-  }
   async _eventsIn(cc, after, before) {
-    return startsIn(await this._fetchEvents(cc, ...this._baseWindow(after, before)), after, before);
+    const win = await this._span(cc, 'evWin', after, before, (a, b) => this._everyEvent(cc, a, b));
+    return eventsIn(win.list, after, before);
   }
   async _recsIn(cc, after, before) {
-    const base = this._baseWindow(after, before), long = base[1] - base[0] > DAY + 60;
-    return touches(await this._fetchRecs(cc, ...(long && cc !== this._cc() ? [after, before] : base)), after, before);
+    const win = await this._span(cc, 'recWin', after, before, (a, b) => this._ws({ type:'frigate/recordings/get', instance_id:cc.clientId, camera:cc.cam, after:a, before:b }));
+    return touches(win.list, after, before);
   }
   _showCached() {
     for (const cc of Object.values(this._camCache)) {
-      if (cc.evWin?.list) cc.events = startsIn(cc.evWin.list, this._winStart, this._winEnd);
+      if (cc.evWin) cc.events = eventsIn(cc.evWin.list, this._winStart, this._winEnd);
       if (cc.recWin) cc.recordings = touches(cc.recWin.list, this._winStart, this._winEnd);
     }
     this._events = this._cc().events; this._recordings = this._cc().recordings;
   }
-  async _fetchEvents(cc, after, before) {
-    const prev = cc.evWin, now = Date.now();
-    const same = prev && prev.cam === cc.cam && prev.clientId === cc.clientId;
-    if (same && prev.after === after && prev.before === before && (!prev.list || now - prev.at < 5000)) return prev.req;
-    const part = same && prev.list && now - prev.fullAt < REC_FULL_S * 1000
-      && prev.after <= after && prev.before <= before && after < prev.before;
-    const seen = prev?.before - REC_OVERLAP_S;
-    const open = part ? prev.list.filter(e => (e.end_time || Infinity) > seen).map(e => e.start_time - 1) : [];
-    const from = part ? Math.max(after, Math.floor(Math.min(seen, ...open))) : after;
-    const win = { cam: cc.cam, clientId: cc.clientId, after, before, at: now, fullAt: part ? prev.fullAt : now };
-    cc.evWin = win;
-    win.req = this._everyEvent(cc, from, before)
-      .then(got => {
-        if (!part && !got.length) win.fullAt = 0;
-        return win.list = startsIn(part ? mergeRecWindow(prev.list, got, after, from) : got, after, Infinity)
-          .sort((a, b) => b.start_time - a.start_time);
-      })
-      .catch(err => { if (cc.evWin === win) cc.evWin = prev?.list ? prev : null; throw err; });
-    return win.req;
+  _span(cc, slot, after, before, get) {
+    const turn = slot + 'Turn';
+    return cc[turn] = Promise.resolve(cc[turn]).catch(() => {}).then(() => this._fillSpan(cc, slot, after, before, get));
   }
-
-  // Recordings for one camera and window. A list of a day's segments runs to
-  // megabytes, and the live window used to fetch all of it again on every
-  // refresh and every finished event, for each camera in the grid. When the
-  // window has only moved forward, the segments before its newest stretch are
-  // already here, so only that stretch is fetched (see REC_OVERLAP_S). Identical
-  // requests that overlap in time share one fetch: the single view and the grid
-  // both ask for the active camera.
-  async _fetchRecs(cc, after, before) {
-    const prev = cc.recWin;
-    const same = prev && prev.cam === cc.cam && prev.clientId === cc.clientId;
-    // Just fetched for this window (the grid asking right after the single view).
-    if (same && prev.after <= after && prev.before >= before && Date.now() - prev.at < 5000) {
-      return prev.list.filter(r => (r.end_time ?? r.start_time) > after && r.start_time < before);
+  async _fillSpan(cc, slot, after, before, get) {
+    const rows = async (a, b) => { const got = await get(a, b); return Array.isArray(got) ? got : []; };
+    const now = Date.now(), { cam, clientId } = cc, win = cc[slot];
+    const usable = win && win.cam === cam && win.clientId === clientId && after <= win.before && before >= win.after
+      && (before <= win.before || now - win.fullAt <= REC_FULL_S * 1000);
+    if (!usable) {
+      const list = await rows(after, before);
+      return cc[slot] = { cam, clientId, after, before, list, at: now, fullAt: list.length ? now : 0 };
     }
-    // Every 30 minutes the whole window is fetched again anyway, so a segment
-    // Frigate added later than the overlap, or one it removed, does not stay
-    // wrong on a card that is left open on live for days.
-    const full = !same || !prev.fullAt || Date.now() - prev.fullAt > REC_FULL_S * 1000;
-    const incremental = !full && prev.after <= after && before >= prev.before && after < prev.before;
-    const from = incremental ? Math.max(after, prev.before - REC_OVERLAP_S) : after;
-    const key = `${cc.clientId}|${cc.cam}|${from}|${before}`;
-    const inflight = this._recInflight = this._recInflight || new Map();
-    let req = inflight.get(key);
-    if (!req) {
-      req = this._ws({ type:'frigate/recordings/get', instance_id:cc.clientId, camera:cc.cam, after:from, before })
-        .finally(() => inflight.delete(key));
-      inflight.set(key, req);
-    }
-    const fresh = await req;
-    const list = Array.isArray(fresh) ? fresh : [];
-    const merged = incremental ? mergeRecWindow(prev.list, list, after, from) : list;
-    cc.recWin = { cam: cc.cam, clientId: cc.clientId, after, before, list: merged, at: Date.now(),
-                  fullAt: incremental ? prev.fullAt : Date.now() };
-    this._dbg(`recordings ${cc.cam}: ${incremental ? `last ${Math.round((before - from) / 60)} min` : 'whole window'}, ${list.length} fetched, ${merged.length} in window`);
-    return merged;
+    const seen = win.before - REC_OVERLAP_S, end = Math.max(before, win.before);
+    const open = win.list.filter(x => x.start_time > after && x.start_time < before && (x.end_time || Infinity) > seen);
+    const older = after < win.after, newer = before > win.before || ((before > seen || open.length) && now - win.at > 5000);
+    if (!older && !newer) return win;
+    const from = newer ? Math.max(win.after, Math.floor(Math.min(seen, ...open.map(x => x.start_time - 1)))) : Infinity;
+    const [head, tail] = await Promise.all([older ? rows(after, win.after + 1) : [], newer ? rows(from, end) : []]);
+    const keep = this._zoomStack?.length ? Infinity : DAY;
+    const lo = Math.max(Math.min(after, win.after), after - keep), hi = Math.min(end, before + keep);
+    this._dbg(`${slot} ${cam}: ${older ? `${Math.round((win.after - after) / 60)} min before, ` : ''}${newer ? `${Math.round((end - from) / 60)} min after, ` : ''}${head.length + tail.length} fetched`);
+    return cc[slot] = { ...win, after: lo, before: hi, at: newer ? now : win.at,
+                        list: mergeRecWindow(head.concat(win.list), tail, lo, from).filter(x => x.start_time < hi) };
   }
 
   async _loadKept() {
@@ -3452,7 +3417,7 @@ class FrigateModernHassCard extends HTMLElement {
     const req = el.requestFullscreen || el.webkitRequestFullscreen;
     if (req) { const p = req.call(el); if (p?.catch) p.catch(() => {}); }
   }
-  _goNow() { this._zoomStack=[]; this._dayStart=null; this._pickGroup(null); const now=Math.floor(Date.now()/1000); this._winEnd=now; this._winStart=now-this._config.window_hours*3600; this._exhausted=false; this._calMonth=null; this._loadWindow(true); }
+  _goNow() { this._zoomStack=[]; this._dayStart=null; this._pickGroup(null); const now=Math.floor(Date.now()/1000); this._slide(now-this._config.window_hours*3600,now); this._exhausted=false; this._calMonth=null; this._loadWindow(true); }
   _download(id,file) { const a=document.createElement('a'); a.href=this._media(id,file,true); a.download=`${this._cc().cam}_${id}_${file}`; document.body.appendChild(a); a.click(); a.remove(); }
 
   // ── favorites (realtime) ──────────────────────────────────
@@ -3560,7 +3525,7 @@ class FrigateModernHassCard extends HTMLElement {
     // gone a few pixels, so a tap on a recording plays it (_playAtX) instead
     // of nudging the window and playing nothing (#26).
     const dn=x=>{drag=true;sx=x;sws=this._winStart;swe=this._winEnd;this._tlMoved=false;track.classList.add('grab');};
-    const mv=x=>{if(!drag)return;if(!this._tlMoved&&Math.abs(x-sx)<5)return;this._tlMoved=true;const w=track.clientWidth||1;const sp=swe-sws;const sh=Math.round((x-sx)/w*sp);let ns=sws-sh,ne=swe-sh;const now=Math.floor(Date.now()/1000);if(ne>now){const a=ne-now;ne-=a;ns-=a;}this._winStart=ns;this._winEnd=ne;this._renderTimeline();this._renderRange();};
+    const mv=x=>{if(!drag)return;if(!this._tlMoved&&Math.abs(x-sx)<5)return;this._tlMoved=true;const w=track.clientWidth||1;const sp=swe-sws;const sh=Math.round((x-sx)/w*sp);let ns=sws-sh,ne=swe-sh;const now=Math.floor(Date.now()/1000);if(ne>now){const a=ne-now;ne-=a;ns-=a;}this._slide(ns,ne);};
     const up=()=>{if(!drag)return;drag=false;track.classList.remove('grab');if(this._tlMoved)this._loadWindow(true);};
     track.addEventListener('mousedown',e=>{e.preventDefault();dn(e.clientX);});
     window.addEventListener('mousemove',e=>mv(e.clientX));
@@ -3592,8 +3557,7 @@ class FrigateModernHassCard extends HTMLElement {
         let ns=Math.round(pinch.anchor-nsp*pinch.frac),ne=ns+nsp;
         const now=Math.floor(Date.now()/1000);
         if(ne>now){const a=ne-now;ne-=a;ns-=a;}
-        this._winStart=ns;this._winEnd=ne;this._exhausted=false;
-        this._renderTimeline();this._renderRange();
+        this._exhausted=false;this._slide(ns,ne);
       } else if(!pinch) mv(e.touches[0].clientX);
     },{passive:false});
     track.addEventListener('touchend',e=>{
@@ -3609,11 +3573,11 @@ class FrigateModernHassCard extends HTMLElement {
       if(horiz){const delta=e.deltaX||e.deltaY;const shift=Math.round(delta/rect.width*span);ns=this._winStart+shift;ne=this._winEnd+shift;}
       else{const anch=this._winStart+span*frac;const f=e.deltaY>0?1.25:0.8;let nsp=Math.round(span*f);nsp=Math.max(300,Math.min(14*DAY,nsp));ns=Math.round(anch-nsp*frac);ne=ns+nsp;}
       if(ne>now){const a=ne-now;ne-=a;ns-=a;}
-      this._winStart=ns;this._winEnd=ne;this._exhausted=false;
-      this._renderTimeline();this._renderRange();
+      this._exhausted=false;this._slide(ns,ne);
       settle();
     },{passive:false});
   }
+  _slide(ns, ne) { this._winStart = ns; this._winEnd = ne; this._showCached(); this._renderTimeline(); this._renderRange(); }
   _wireScroll() {
     const list=this.shadowRoot.querySelector('#list'); if(!list) return;
     const col=this.shadowRoot.querySelector('.col-right');
@@ -3713,11 +3677,15 @@ class FrigateModernHassCard extends HTMLElement {
     return [lang, o];
   }
   _time(ts, opts = { hour: '2-digit', minute: '2-digit' }) {
-    const [lang, o] = this._timeFmt(opts);
-    return new Date(ts * 1000).toLocaleTimeString(lang, o);
+    return this._fmt(ts, ...this._timeFmt(opts));
   }
   _day(ts, opts = { day: '2-digit', month: 'short' }) {
-    return new Date(ts * 1000).toLocaleDateString(this._timeFmt()[0], opts);
+    return this._fmt(ts, this._timeFmt()[0], opts);
+  }
+  _fmt(ts, lang, opts) {
+    const memo = this._fmts = this._fmts || new Map(), key = JSON.stringify([lang, opts]);
+    if (!memo.has(key)) memo.set(key, new Intl.DateTimeFormat(lang, opts));
+    return memo.get(key).format(ts * 1000);
   }
   _dur(ev) { return Math.max(1,Math.round((ev.end_time||Date.now()/1000)-ev.start_time)); }
   _zones() { const z=new Set(); this._allDisplayEvents().forEach(e=>(e.zones||[]).forEach(x=>z.add(x))); return [...z]; }
@@ -3737,6 +3705,12 @@ class FrigateModernHassCard extends HTMLElement {
     for(let i=1;i<segs.length;i++){const s=segs[i];const ce=cur.end_time||cur.start_time;if(s.start_time-ce<=60){cur.end_time=Math.max(ce,s.end_time||s.start_time);cur.events=(cur.events||0)+(s.events||0);}else{out.push(cur);cur={...s};}}
     out.push(cur); return out;
   }
+  _band(cc) {
+    const recs = cc?.recWin?.list || cc?.recordings || [];
+    const memo = this._bands = this._bands || new WeakMap();
+    if (!memo.has(recs)) memo.set(recs, this._mergeRecs(recs));
+    return memo.get(recs);
+  }
 
   _renderTimeline() {
     const track=this._$('#tl-track'),labels=this._$('#tl-labels'); if(!track) return;
@@ -3747,12 +3721,11 @@ class FrigateModernHassCard extends HTMLElement {
       // height lay on top of each other and the last camera hid the rest, so the
       // legend promised colours nobody could see. Telling cameras apart is the
       // ticks' job in this view.
-      const all=[];
-      this._config.cameras.forEach(c=>{ const cc=this._camCache[c.entity]; if(cc) all.push(...(cc.recordings||[])); });
+      const all=this._config.cameras.flatMap(c=>this._band(this._camCache[c.entity]));
       // Neutral, so it cannot be mistaken for the first camera's colour.
       for(const r of this._mergeRecs(all)){const a=r.start_time,b=r.end_time||e;if(b<s||a>e)continue;const left=(Math.max(a,s)-s)/span*100;const w=Math.max(0.3,(Math.min(b,e)-Math.max(a,s))/span*100);html+=`<div class="t-rec" style="left:${left}%;width:${w}%;background:${REC_NEUTRAL}"></div>`;}
     } else {
-      for(const r of this._mergeRecs(this._recordings)){const a=r.start_time,b=r.end_time||e;if(b<s||a>e)continue;const left=(Math.max(a,s)-s)/span*100;const w=Math.max(0.3,(Math.min(b,e)-Math.max(a,s))/span*100);html+=`<div class="t-rec" style="left:${left}%;width:${w}%;background:${REC_NEUTRAL}"></div>`;}
+      for(const r of this._band(this._cc())){const a=r.start_time,b=r.end_time||e;if(b<s||a>e)continue;const left=(Math.max(a,s)-s)/span*100;const w=Math.max(0.3,(Math.min(b,e)-Math.max(a,s))/span*100);html+=`<div class="t-rec" style="left:${left}%;width:${w}%;background:${REC_NEUTRAL}"></div>`;}
     }
     // With every camera on one timeline a tick is coloured by camera, so you can
     // see where something happened; what it was is in the tooltip. On a single
