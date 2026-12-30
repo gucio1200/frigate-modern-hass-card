@@ -1585,9 +1585,9 @@ class FrigateModernHassCard extends HTMLElement {
   disconnectedCallback() {
     this._suspended = this._started;
     this._resumeRotate = !!this._rotateTimer;
-    this._resumeAtNow = this._started && this._isNowWindow();
     this._stopRotate();
     if (this._refresh) { clearInterval(this._refresh); this._refresh = null; }
+    clearTimeout(this._rt);
     if (this._unsub) { try { this._unsub.then(u=>u&&u()); } catch(_) {} this._unsub=null; }
     if (this._ro) this._ro.disconnect();
     if (this._onVisibility) { document.removeEventListener('visibilitychange', this._onVisibility); this._onVisibility = null; }
@@ -1599,11 +1599,14 @@ class FrigateModernHassCard extends HTMLElement {
   // ── init ─────────────────────────────────────────────────
   _startRefresh() {
     clearInterval(this._refresh);
-    this._refresh = setInterval(() => { if (this._isNowWindow()) this._loadWindow(true); }, this._config.refresh_seconds*1000);
+    this._refresh = setInterval(() => this._refreshLive(), this._config.refresh_seconds*1000);
   }
   _watchVisible() {
     if (this._onVisibility) return;
-    this._onVisibility = () => this._retryStopgapTilesNow();
+    this._onVisibility = () => {
+      this._retryStopgapTilesNow();
+      if (!document.hidden) this._scheduleReload();
+    };
     document.addEventListener('visibilitychange', this._onVisibility);
   }
   _resume() {
@@ -1615,10 +1618,7 @@ class FrigateModernHassCard extends HTMLElement {
     this._watchVisible();
     // Watching live when you left: carry the window on to now, or the card comes
     // back stuck at the moment you navigated away.
-    if (this._resumeAtNow) {
-      const now = Math.floor(Date.now() / 1000), span = this._winEnd - this._winStart;
-      this._winEnd = now; this._winStart = now - span;
-    }
+    this._advance();
     // A clip loaded as a blob was released on leaving and will not play again.
     const clip = this.shadowRoot.querySelector('#viewer video');
     if (clip?.src?.startsWith('blob:')) this._showLive();
@@ -2526,8 +2526,21 @@ class FrigateModernHassCard extends HTMLElement {
   _dbg(...a) { if (this._config?.debug) console.info('[frigate-card]', ...a); }
   async _ws(p) { return parseWs(await this._hass.callWS(p)); }
   _isNowWindow() { return Math.abs(this._winEnd - Math.floor(Date.now()/1000)) < 120; }
+  _advance() {
+    if (this._winEnd !== this._liveEnd || this._zoomStack?.length) return;
+    const now = Math.floor(Date.now() / 1000);
+    if (this._winStart !== this._dayStart || now - this._winStart > DAY) this._winStart += now - this._winEnd;
+    this._winEnd = this._liveEnd = now;
+  }
+  _refreshLive() {
+    if (document.hidden || this._hass?.connected === false) return;
+    if (this._loading || this._bgLoads) { this._scheduleReload(); return; }
+    this._advance();
+    if (this._isNowWindow()) this._loadWindow(true);
+  }
 
   async _loadWindow(replace) {
+    if (this._isNowWindow() && !this._zoomStack?.length) this._liveEnd = this._winEnd;
     // A request that arrives mid-load is for a newer window: run it once this
     // one is done instead of dropping it, or the lists stay on the old window.
     if (this._loading) { this._loadAgain = true; return; }
@@ -2550,8 +2563,12 @@ class FrigateModernHassCard extends HTMLElement {
     this._renderAll();
   }
 
+  _loadAllCamsBackground() {
+    this._bgLoads = (this._bgLoads || 0) + 1;
+    return this._loadAllCams().finally(() => { this._bgLoads--; });
+  }
   // Fetch all non-active cameras in parallel — was sequential, now Promise.all
-  async _loadAllCamsBackground() {
+  async _loadAllCams() {
     const after=this._winStart, before=this._winEnd;
     const others = this._config.cameras.filter(c => {
       const cc = this._camCache[c.entity];
@@ -2654,12 +2671,12 @@ class FrigateModernHassCard extends HTMLElement {
     const {clientId}=this._cc(); if(!this._hass?.connection||!clientId) return;
     try {
       this._unsub=this._hass.connection.subscribeMessage(
-        msg=>{ if(msg?.type==='end'&&this._isNowWindow()) this._scheduleReload(); },
+        msg=>{ if(parseWs(msg)?.type==='end') this._scheduleReload(); },
         {type:'frigate/events/subscribe',instance_id:clientId}
       );
     } catch(_) {}
   }
-  _scheduleReload() { clearTimeout(this._rt); this._rt=setTimeout(()=>this._loadWindow(true),1500); }
+  _scheduleReload() { clearTimeout(this._rt); this._rt=setTimeout(()=>this._refreshLive(),1500); }
 
   // ── shell ─────────────────────────────────────────────────
   _renderShell() {
@@ -3436,7 +3453,7 @@ class FrigateModernHassCard extends HTMLElement {
   _calNav(d) { const m=this._calMonth||new Date(); m.setMonth(m.getMonth()+d); this._calMonth=new Date(m); this._renderCal(); }
   _pickDay(ds) {
     const [y,mo,da]=ds.split('-').map(Number);
-    this._winStart=Math.floor(new Date(y,mo-1,da,0,0,0).getTime()/1000);
+    this._winStart=this._dayStart=Math.floor(new Date(y,mo-1,da,0,0,0).getTime()/1000);
     this._winEnd=Math.min(Math.floor(new Date(y,mo-1,da,23,59,59).getTime()/1000),Math.floor(Date.now()/1000));
     this.shadowRoot.querySelector('#cal-panel').style.display='none'; this._loadWindow(true);
   }
