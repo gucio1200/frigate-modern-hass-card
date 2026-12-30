@@ -1,6 +1,6 @@
 # Frigate Modern Hass Card
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
+[![Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=QuadNL&repository=frigate-modern-hass-card&category=plugin)
 [![GitHub Release](https://img.shields.io/github/release/QuadNL/frigate-modern-hass-card.svg)](https://github.com/QuadNL/frigate-modern-hass-card/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Ko-Fi][ko_fi_shield]][ko_fi]
@@ -14,7 +14,7 @@ A modern, feature-rich Lovelace card for [Frigate NVR](https://frigate.video) in
 
 - **Live stream**: native player controls (play, mute, volume, fullscreen), with optional low-latency go2rtc streaming
 - **Multi-camera grid**: any number of cameras, with a configurable column count; tap a camera to open it, or go fullscreen for a wall view
-- **Timeline**: visual recording + event timeline, click to seek, drag to pan
+- **Timeline**: visual recording + event timeline with every event in the window, busy stretches as counted blocks that zoom in on a tap, click to seek, drag to pan
 - **Event tabs**: Clips · Snapshots · Recordings · Reviews · Kept (favourites)
 - **Recording viewer**: custom playback controls with correct clip duration, seek bar, download-from-position
 - **Reviews**: alert/detection severity, mark-reviewed, hide-reviewed filter
@@ -23,15 +23,21 @@ A modern, feature-rich Lovelace card for [Frigate NVR](https://frigate.video) in
 - **Theming**: dark / light / auto, custom accent + background colour picker
 - **Auto-rotate**: configurable interval rotation across cameras
 
-## Installation via HACS
+## Installation via the Marketplace
 
-1. Open HACS → Frontend
-2. Click ⋮ → Custom repositories
-3. Add `https://github.com/QuadNL/frigate-modern-hass-card` as type **Dashboard**
-4. Install "Frigate Modern Hass Card"
-5. Hard-refresh your browser
+[![Open your Home Assistant instance and open this card in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=QuadNL&repository=frigate-modern-hass-card&category=plugin)
 
-> Once the repo is accepted in the HACS default store, you'll find it directly under HACS → Frontend without adding a custom repository.
+1. Click the button above, or go to **Settings → Marketplace** and search for "Frigate Modern Hass Card"
+2. Install it. Home Assistant adds the dashboard resource for you
+3. Hard-refresh your browser
+
+### Adding the card to a dashboard
+
+1. Open a dashboard and click ✏️ **Edit dashboard**
+2. Click **+ Add card** and search for "Frigate Modern Hass Card"
+3. Pick your Frigate cameras in the card editor and save
+
+The card needs the [Frigate integration](https://github.com/blakeblackshear/frigate-hass-integration) to be set up, so that your Frigate cameras show up as camera entities in Home Assistant.
 
 ## Manual Installation
 
@@ -74,14 +80,15 @@ default_view: single     # or 'grid'
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `camera_entity` | string | none | Single camera entity (shorthand) |
-| `cameras` | list | none | List of `{entity, name, span}` objects. `span` makes a camera occupy several tiles |
+| `cameras` | list | none | List of `{entity, name, span, color}` objects. `span` makes a camera occupy several tiles, `color` (hex, e.g. `'#e6a700'`) sets its colour on the grid view timeline |
 | `title` | string | none | Card title |
 | `subtitle` | string | none | Card subtitle |
 | `default_view` | string | `single` | `single` or `grid` |
 | `theme` | string | `dark` | `dark`, `light`, `auto` |
+| `time_format` | string | `auto` | `auto` follows the 12/24 hour setting in your Home Assistant profile; `12h` or `24h` to override |
 | `accent_color` | string | none | Custom accent colour (hex) |
 | `bg_color` | string | none | Custom background colour (hex) |
-| `window_hours` | number | `24` | History window in hours |
+| `window_hours` | number | `6` | Hours the timeline shows when the card opens. Zoom and drag to see more |
 | `rotate_on_load` | boolean | `false` | Auto-rotate cameras on load |
 | `rotate_seconds` | number | `30` | Rotation interval in seconds |
 | `stream_height` | number | none | Max stream height in vh |
