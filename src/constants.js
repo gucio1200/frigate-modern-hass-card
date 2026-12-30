@@ -140,7 +140,7 @@ export function mergeRecWindow(prev, fresh, after, from) {
   for (const r of fresh || []) out.set(r.id ?? `t${r.start_time}`, r);
   return [...out.values()];
 }
-export const startsIn = (list, from, to) => list.filter(x => x.start_time > from && x.start_time < to);
+export const eventsIn = (list, from, to) => list.filter(x => x.start_time > from && x.start_time < to).sort((a, b) => b.start_time - a.start_time);
 export const touches = (list, from, to) => list.filter(x => (x.end_time ?? x.start_time) > from && x.start_time < to);
 export const setHtml = (el, html) => { if (el._html !== html) el.innerHTML = el._html = html; };
 export function mkCamState() { return { clientId:'frigate', cam:'', events:[], recordings:[], reviews:[], kept:[], discovered:false }; }

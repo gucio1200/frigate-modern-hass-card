@@ -260,21 +260,52 @@ async function everyEvent() {
   let asked = [];
   card._ws = async q => { asked.push(q); return all.filter(e => e.start_time > q.after && e.start_time < q.before).reverse().slice(0, q.limit); };
   const cc = { cam: 'one', clientId: 'frigate' };
-  const first = await card._fetchEvents(cc, 0, 5000);
+  const first = await card._eventsIn(cc, 0, 5000);
   if (first.length !== 4500) fail('every event', `${first.length} of 4500 events loaded`);
   all.push(ev('late', 5010, null));
   asked = [];
-  const next = await card._fetchEvents(cc, 100, 5030);
+  const next = await card._eventsIn(cc, 100, 5030);
   if (next.length !== all.filter(e => e.start_time > 100).length || next[0].id !== 'late') fail('every event', 'the next window lost events');
   if (asked.length !== 1 || asked[0].after < 4000) fail('every event', 'the next window was loaded from the start');
-  card._zoomStack = [[100, 5030]]; asked = [];
+  asked = [];
   const zoomed = await card._eventsIn(cc, 200, 300);
   if (zoomed.length !== all.filter(e => e.start_time > 200 && e.start_time < 300).length) fail('every event', 'zooming in lost events');
-  if (cc.evWin.after !== 100) fail('every event', 'zooming in dropped the window to go back to');
+  if ((await card._eventsIn(cc, 100, 5030)).length !== next.length) fail('every event', 'coming back from a zoom lost events');
+  if (asked.length) fail('every event', 'zooming in and back loaded the window again');
+}
+
+async function onlyMissing() {
+  const card = new (registry.get(cardTag))();
+  card.setConfig({ cameras: [{ entity: 'camera.one' }] });
+  const all = Array.from({ length: 900 }, (_, i) => ({ id: `s${i}`, start_time: i * 10, end_time: i * 10 + 10 }));
+  let asked = [];
+  const answer = async q => { asked.push(q); return all.filter(r => r.end_time >= q.after && r.start_time <= q.before); };
+  card._ws = answer;
+  const cc = { cam: 'one', clientId: 'frigate' };
+  const look = async (after, before, what) => {
+    asked = [];
+    const got = await card._recsIn(cc, after, before), want = all.filter(r => r.end_time > after && r.start_time < before);
+    if (got.map(r => r.id).join() !== want.map(r => r.id).join()) fail('only missing', `${what}: ${got.length} of ${want.length} recordings`);
+    return asked.reduce((s, q) => s + q.before - q.after, 0);
+  };
+  await look(4000, 8000, 'opening');
+  const back = await look(3000, 7000, 'dragging back');
+  if (back > 1100) fail('only missing', `dragging back by 1000 s loaded ${back} s`);
+  const again = await look(3500, 7500, 'dragging forward');
+  if (again) fail('only missing', `a stretch that was here already was loaded again: ${again} s`);
+  const wide = await look(1000, 8500, 'zooming out');
+  if (wide > 3000) fail('only missing', `zooming out by 2500 s loaded ${wide} s`);
+  card._ws = async () => { throw new Error('offline'); };
+  await card._recsIn(cc, 500, 6000).then(() => fail('only missing', 'a failed load looked complete'), () => {});
+  card._ws = answer;
+  await look(500, 6000, 'after a failed load');
+  const both = await Promise.all([card._recsIn(cc, 200, 5000), card._recsIn(cc, 100, 5000)]);
+  if (both[1].length !== all.filter(r => r.end_time > 100 && r.start_time < 5000).length) fail('only missing', 'two loads at once lost recordings');
 }
 
 recordingsLoaded()
   .then(everyEvent)
-  .then(() => console.log(`OK smoke test: ${cardTag} and ${editorTag} render for ${configs.length} configs, lifecycle restores after reattach, timeline groups close events and shows every one of them, live window follows the clock, grid loads every camera's recordings`))
+  .then(onlyMissing)
+  .then(() => console.log(`OK smoke test: ${cardTag} and ${editorTag} render for ${configs.length} configs, lifecycle restores after reattach, timeline groups close events and shows every one of them, live window follows the clock, grid loads every camera's recordings, moving the timeline loads only what is missing`))
   .catch(err => fail('recordings', err));
 
